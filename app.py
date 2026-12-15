@@ -49,7 +49,7 @@ def main():
     st.html("""
         <style>
         .stMainBlockContainer {
-            padding-top: 2rem;
+            padding-top: 4.75rem; /* Leave room for the Streamlit Cloud toolbar. */
         }
         .stMain :is(h1, p, textarea, button) {
             font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
