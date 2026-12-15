@@ -1,197 +1,130 @@
-"""
-AutoJudge: Problem Difficulty Predictor
-A simple web interface to predict programming problem difficulty.
-"""
+"""AlgoMetric: programming problem difficulty estimates."""
 
-import streamlit as st
+from pathlib import Path
+
 import joblib
-import pandas as pd
-import numpy as np
-import re
-from scipy.sparse import hstack, csr_matrix
+import streamlit as st
 
-# --- Page Configuration ---
-st.set_page_config(
-    page_title="AutoJudge - Problem Difficulty Predictor",
-    page_icon=None,
-    layout="centered"
+from difficulty import predict, text_fields
+
+st.set_page_config(page_title="AlgoMetric - Problem Difficulty Predictor", layout="centered")
+
+
+@st.cache_resource
+def load_model():
+    return joblib.load(Path(__file__).parent / "models" / "difficulty.joblib")
+
+
+# https://leetcode.com/problems/combination-sum/
+EXAMPLE = (
+    """Given an array of distinct integers candidates and a target integer target, return a list of all unique combinations of candidates where the chosen numbers sum to target. You may return the combinations in any order.
+
+The same number may be chosen from candidates an unlimited number of times. Two combinations are unique if the frequency of at least one of the chosen numbers is different.
+
+The test cases are generated such that the number of unique combinations that sum up to target is less than 150 combinations for the given input.
+
+Constraints:
+
+1 <= candidates.length <= 30
+2 <= candidates[i] <= 40
+All elements of candidates are distinct.
+1 <= target <= 40""",
+    """Example 1: Input: candidates = [2,3,6,7], target = 7
+Example 2: Input: candidates = [2,3,5], target = 8
+Example 3: Input: candidates = [2], target = 1""",
+    """Example 1: Output: [[2,2,3],[7]]
+Example 2: Output: [[2,2,2,2],[2,3,3],[3,5]]
+Example 3: Output: []
+
+Explanation: 2 and 3 are candidates, and 2 + 2 + 3 = 7. Note that 2 can be used multiple times. 7 is a candidate, and 7 = 7. These are the only two combinations.""",
 )
 
-# --- Load Models ---
-@st.cache_resource
-def load_models():
-    """Load all required models from the models directory."""
-    classifier = joblib.load("models/classifier.pkl")
-    regressor = joblib.load("models/reg_model.pkl")
-    tfidf = joblib.load("models/tfidf_vectorizer.pkl")
-    label_encoder = joblib.load("models/label_encoder.pkl")
-    return classifier, regressor, tfidf, label_encoder
 
-# --- Text Preprocessing ---
-def clean_text(text):
-    """Clean text while keeping important features."""
-    if not isinstance(text, str) or text == '':
-        return ''
-    
-    # Convert to lowercase
-    text = text.lower()
-    
-    # Remove URLs
-    text = re.sub(r'https?://\S+|www\.\S+', '', text)
-    
-    # Remove HTML tags
-    text = re.sub(r'<[^>]+>', '', text)
-    
-    # Normalize whitespace
-    text = re.sub(r'\s+', ' ', text)
-    
-    # Strip leading/trailing whitespace
-    text = text.strip()
-    
-    return text
+def fill_fields(values):
+    for key, value in zip(("statement", "inputs", "outputs"), values):
+        st.session_state[key] = value
 
-def extract_heuristic_features(combined_text, desc_clean, input_clean, output_clean):
-    """Extract numerical features from text."""
-    features = {}
-    
-    # Length-based features
-    features['text_length'] = len(combined_text)
-    words = combined_text.split()
-    features['word_count'] = len(words)
-    features['sentence_count'] = combined_text.count('.') + combined_text.count('!') + combined_text.count('?') + 1
-    features['avg_word_length'] = features['text_length'] / (features['word_count'] + 1)
-    
-    # Description-specific lengths
-    features['desc_length'] = len(desc_clean)
-    features['input_desc_length'] = len(input_clean)
-    features['output_desc_length'] = len(output_clean)
-    
-    # Math symbols count
-    math_pattern = r'[\$\^\{\}\\\[\]≤≥∑∏∫]|\\leq|\\geq|\\sum|\\prod'
-    features['math_symbol_count'] = len(re.findall(math_pattern, combined_text))
-    
-    # Constraint patterns
-    constraint_pattern = r'\d+\s*[≤<>≥]\s*\w+\s*[≤<>≥]\s*\d+'
-    features['constraint_count'] = len(re.findall(constraint_pattern, combined_text))
-    
-    # Algorithmic keyword detection
-    features['has_graph'] = 1 if re.search(r'\b(graph|node|edge|vertex|tree|path|cycle)\b', combined_text) else 0
-    features['has_dp'] = 1 if re.search(r'\b(dynamic|optimal|maximize|minimize|subproblem)\b', combined_text) else 0
-    features['has_recursion'] = 1 if re.search(r'\b(recursive|recursion|recurrence)\b', combined_text) else 0
-    features['has_sort'] = 1 if re.search(r'\b(sort|sorted|sorting|order)\b', combined_text) else 0
-    features['has_binary'] = 1 if re.search(r'\b(binary|search|mid|bisect)\b', combined_text) else 0
-    features['has_matrix'] = 1 if re.search(r'\b(matrix|grid|2d|row|column)\b', combined_text) else 0
-    
-    return features
 
-def predict_difficulty(description, input_desc, output_desc, classifier, regressor, tfidf, label_encoder):
-    """Predict difficulty class and score for a problem."""
-    
-    # Clean the text
-    desc_clean = clean_text(description)
-    input_clean = clean_text(input_desc)
-    output_clean = clean_text(output_desc)
-    
-    # Create combined text (simulating the notebook's format)
-    combined_text = f"{desc_clean} {input_clean} {output_clean}"
-    combined_text = re.sub(r'\s+', ' ', combined_text).strip()
-    
-    # Extract TF-IDF features
-    tfidf_features = tfidf.transform([combined_text])
-    
-    # Extract heuristic features
-    heuristic = extract_heuristic_features(combined_text, desc_clean, input_clean, output_clean)
-    heuristic_df = pd.DataFrame([heuristic])
-    heuristic_sparse = csr_matrix(heuristic_df.values)
-    
-    # Combine features
-    X = hstack([tfidf_features, heuristic_sparse])
-    
-    # Predict class and raw score
-    class_pred = classifier.predict(X)[0]
-    score_pred = regressor.predict(X)[0]
-    
-    # Decode class label
-    class_name = label_encoder.inverse_transform([class_pred])[0].upper()
-    
-    # Adjust score based on predicted class to ensure consistency
-    # Score ranges: Easy (1-3.5), Medium (3.5-6.5), Hard (6.5-10)
-    if class_name == "HARD":
-        # Scale score to 6.5-10 range
-        score_adjusted = 6.5 + (score_pred - 1) * (3.5 / 9)
-        score_adjusted = max(6.5, min(10.0, score_adjusted))
-    elif class_name == "MEDIUM":
-        # Scale score to 3.5-6.5 range
-        score_adjusted = 3.5 + (score_pred - 1) * (3.0 / 9)
-        score_adjusted = max(3.5, min(6.5, score_adjusted))
-    else:  # EASY
-        # Scale score to 1-3.5 range
-        score_adjusted = 1.0 + (score_pred - 1) * (2.5 / 9)
-        score_adjusted = max(1.0, min(3.5, score_adjusted))
-    
-    return class_name, round(score_adjusted, 1)
-
-# --- Main Application ---
 def main():
-    st.title("AutoJudge")
-    st.subheader("Programming Problem Difficulty Predictor")
-    
-    st.write("Enter a problem description and input/output specification to predict its difficulty level.")
-    
-    st.markdown("---")
-    
-    # Load models
-    try:
-        classifier, regressor, tfidf, label_encoder = load_models()
-    except Exception as e:
-        st.error(f"Error loading models: {e}")
-        st.info("Make sure all model files exist in the 'models/' directory.")
+    st.html("""
+        <style>
+        .stMainBlockContainer {
+            padding-top: 2rem;
+        }
+        .stMain :is(h1, p, textarea, button) {
+            font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        }
+        .stMain h1 {
+            font-size: 1.5rem;
+            letter-spacing: -0.035em;
+            padding: 0;
+        }
+        .stMain textarea {
+            background: white;
+            font-size: 0.95rem;
+            line-height: 1.5;
+        }
+        .stMain [data-baseweb="textarea"], .stMain button {
+            border-radius: 4px;
+        }
+        .stMain :is(label, button, summary) p {
+            font-size: 0.875rem;
+            font-weight: 500;
+        }
+        .st-key-predict button {
+            min-height: 2.125rem;
+            padding: 0.375rem 0.875rem;
+            border: 1px solid #bfccda;
+            border-radius: 6px;
+            background: #eff4f9;
+            color: #1e344c;
+        }
+        .st-key-predict button:hover {
+            background: #e2ebf4;
+            border-color: #869db6;
+        }
+        .st-key-predict button:active { background: #d5e2ef; }
+        .st-key-predict button:focus-visible {
+            outline: 2px solid #365f88;
+            outline-offset: 3px;
+        }
+        .stMain details { border: 0; }
+        .stMain details summary { padding: 0; color: #515967; }
+        .stMain details [data-testid="stExpanderDetails"] { padding: 0.5rem 0 0; }
+        </style>
+    """)
+    with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+        st.title("AlgoMetric", anchor=False, width="stretch")
+        st.button("Try example", type="tertiary", on_click=fill_fields, args=(EXAMPLE,))
+        if any(st.session_state.get(k) for k in ("statement", "inputs", "outputs")):
+            st.button("Clear", type="tertiary", on_click=fill_fields, args=(("", "", ""),))
+
+    statement = st.text_area(
+        "Problem statement", key="statement", height=230,
+        placeholder="Paste the problem statement", label_visibility="collapsed",
+    )
+    has_examples = bool(st.session_state.get("inputs") or st.session_state.get("outputs"))
+    with st.expander("Sample input and output", expanded=has_examples):
+        left, right = st.columns(2)
+        inputs = left.text_area("Input", key="inputs", height=155, placeholder="Optional")
+        outputs = right.text_area("Output", key="outputs", height=155, placeholder="Optional")
+
+    submitted = st.button("Predict difficulty", key="predict", type="primary")
+    if not submitted:
         return
-    
-    # Input fields
-    description = st.text_area(
-        "Problem Description",
-        height=200,
-        placeholder="Enter the problem statement here..."
-    )
-    
-    input_desc = st.text_area(
-        "Input Description",
-        height=120,
-        placeholder="Enter input format description here..."
-    )
-    
-    output_desc = st.text_area(
-        "Output Description",
-        height=120,
-        placeholder="Enter output format description here..."
-    )
-    
-    # Predict button
-    if st.button("Predict Difficulty", type="primary"):
-        if not description.strip():
-            st.warning("Please enter a problem description.")
-        else:
-            with st.spinner("Analyzing problem..."):
-                try:
-                    difficulty_class, difficulty_score = predict_difficulty(
-                        description, input_desc, output_desc,
-                        classifier, regressor, tfidf, label_encoder
-                    )
-                    
-                    st.markdown("---")
-                    st.subheader("Prediction Results")
-                    
-                    col1, col2 = st.columns(2)
-                    
-                    with col1:
-                        st.metric(label="Difficulty Class", value=difficulty_class)
-                    
-                    with col2:
-                        st.metric(label="Difficulty Score", value=f"{difficulty_score:.1f}/10")
-                    
-                except Exception as e:
-                    st.error(f"Prediction error: {e}")
+    if not statement.strip():
+        st.warning("Enter a problem statement first.")
+        return
+
+    try:
+        with st.spinner("Estimating difficulty…"):
+            labels, scores = predict(load_model(), [text_fields(statement, inputs, outputs)])
+    except Exception as error:
+        st.error(f"Could not estimate difficulty. {error}")
+        return
+
+    st.markdown(f"**{labels[0].capitalize()}** · {scores[0]:.1f}/10")
+
 
 if __name__ == "__main__":
     main()

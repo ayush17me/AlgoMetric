@@ -7,3 +7,9 @@ gatherUsageStats = false
 [client]
 toolbarMode = "minimal"
 showErrorDetails = true
+
+[theme]
+base = "light"
+primaryColor = "#23364b"
+secondaryBackgroundColor = "#f7f8fa"
+showWidgetBorder = true
